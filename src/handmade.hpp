@@ -8,6 +8,7 @@ struct Backbuffer {
     u32 *pixels;
     u32 width;
     u32 height;
+    u32 stride;
     u32 pitch;
 };
 

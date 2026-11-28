@@ -234,6 +234,7 @@ Window::init(u32 width, u32 height)
 
     this->backbuffer.width  = width;
     this->backbuffer.height = height;
+    this->backbuffer.stride = 4;
     this->backbuffer.pitch  = width * 4;
     u32 size = this->backbuffer.pitch * height;
     // The compositor reads the pixels straight from this shared memory.
