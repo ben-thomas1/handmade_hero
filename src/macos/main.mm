@@ -3,6 +3,8 @@
 #include "macos/cocoa.hpp"
 #include "macos/coreaudio.hpp"
 
+#include <cstdio>
+#include <cstdlib>
 #include <sys/mman.h>
 
 
@@ -15,7 +17,15 @@ constexpr size_t TBYTES = 2u << 30;
 
 static void allocate_memory(GameMemory *mem) {
     mem->transient  = mmap(nullptr, TBYTES, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    if (mem->transient == MAP_FAILED) {
+        perror("Failed to allocate transient memory");
+        exit(1);
+    }
     mem->persistent = mmap(nullptr, PBYTES, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    if (mem->persistent == MAP_FAILED) {
+        perror("Failed to allocate persistent memory");
+        exit(1);
+    }
     mem->tbytes = TBYTES;
     mem->pbytes = PBYTES;
 }
@@ -56,10 +66,6 @@ main()
         }
         audio.shutdown();
         window.shutdown();
-#ifndef NDEBUG
-        munmap(mem.persistent, mem.pbytes);
-        munmap(mem.transient,  mem.tbytes);
-#endif
     }
     return 0;
 }
