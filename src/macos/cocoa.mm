@@ -5,7 +5,6 @@
 #include <Carbon/Carbon.h>
 
 #include <algorithm>
-#include <cstdlib>
 
 
 // Repeated downs (held keys auto-repeat) and ups without a down are ignored.
@@ -34,14 +33,16 @@ Window::init(u32 width, u32 height)
                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     this->window = [[NSWindow alloc] initWithContentRect:frame styleMask:style
                                                  backing:NSBackingStoreBuffered defer:NO];
+    [this->window setReleasedWhenClosed:NO];
     this->window.title = @"Handmade Hero";
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:this->window
-                                                       queue:nil usingBlock:^(NSNotification *) {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    this->close_observer = [center addObserverForName:NSWindowWillCloseNotification object:this->window
+                                                queue:nil usingBlock:^(NSNotification *) {
         this->input.quit = true;
     }];
     // Releases after losing focus go to whichever app has it now.
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResignKeyNotification object:this->window
-                                                       queue:nil usingBlock:^(NSNotification *) {
+    this->resign_key_observer = [center addObserverForName:NSWindowDidResignKeyNotification object:this->window
+                                                     queue:nil usingBlock:^(NSNotification *) {
         for (u32 i = 0; i < HH_KEY_COUNT; i++) set_button(&this->input.keys[i], false);
     }];
 
@@ -52,15 +53,18 @@ Window::init(u32 width, u32 height)
     view.layer = this->layer;
     view.wantsLayer = YES;
     this->window.contentView = view;
+    [view release];
 
-    this->backbuffer.width  = width;
-    this->backbuffer.height = height;
-    this->backbuffer.pitch  = width * 4;
-    this->backbuffer.pixels = (u32 *)std::malloc((size_t)this->backbuffer.pitch * height);
+    this->backbuffer.width              = width;
+    this->backbuffer.height             = height;
+    this->backbuffer.pixel_stride_bytes = sizeof(*this->backbuffer.pixels);
+    this->backbuffer.row_stride_bytes   = width * this->backbuffer.pixel_stride_bytes;
     // 0x00RRGGBB in a little-endian u32.
-    this->context = CGBitmapContextCreate(this->backbuffer.pixels, width, height, 8, this->backbuffer.pitch,
-                                          CGColorSpaceCreateDeviceRGB(),
+    CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+    this->context = CGBitmapContextCreate(nullptr, width, height, 8, this->backbuffer.row_stride_bytes, color_space,
                                           (u32)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(color_space);
+    this->backbuffer.pixels = (u32 *)CGBitmapContextGetData(this->context);
 
     [this->window center];
     [this->window makeKeyAndOrderFront:nil];
@@ -147,4 +151,27 @@ Window::present()
         [CATransaction commit];
         CGImageRelease(image);
     }
+}
+
+void
+Window::shutdown()
+{
+    if (this->window == nil) {
+        return;
+    }
+    // Both notification blocks capture this stack-owned Window.
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center removeObserver:this->close_observer];
+    [center removeObserver:this->resign_key_observer];
+
+#ifndef NDEBUG
+    this->layer.contents = nil;
+    if (this->window.visible) {
+        [this->window close];
+    }
+    [this->window release];
+    [this->layer release];
+    CGContextRelease(this->context);
+#endif
+    *this = {};
 }

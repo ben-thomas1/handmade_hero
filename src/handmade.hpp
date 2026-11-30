@@ -8,8 +8,8 @@ struct Backbuffer {
     u32 *pixels;
     u32 width;
     u32 height;
-    u32 stride;
-    u32 pitch;
+    u32 pixel_stride_bytes;
+    u32 row_stride_bytes;
 };
 
 // Interleaved stereo: left, right, left, right, ...
@@ -47,7 +47,6 @@ struct Input {
     // Backbuffer pixels from the top-left, clamped to the backbuffer.
     i32 mouse_x;
     i32 mouse_y;
-
     bool quit;
 };
 
@@ -64,8 +63,8 @@ struct Actions {
 
 struct State {
     bool quit;
-    i32 x_offset;
-    i32 y_offset;
+    u32 x_offset;
+    u32 y_offset;
     bool hide_red;
     bool hide_green;
     bool hide_blue;

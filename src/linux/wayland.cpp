@@ -5,11 +5,20 @@
 #include <wayland-client.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
+
+struct Seat {
+    Window *window;
+    wl_seat *seat;
+    wl_keyboard *keyboard;
+    wl_pointer *pointer;
+    Seat *next;
+};
 
 // Ups without a down are ignored.
 static void
@@ -63,7 +72,7 @@ static void
 on_frame_done(void *data, wl_callback *callback, uint32_t)
 {
     wl_callback_destroy(callback);
-    ((Window *)data)->frame_pending = false;
+    ((Window *)data)->frame_callback = nullptr;
 }
 
 static const wl_callback_listener FRAME_LISTENER = { .done = on_frame_done };
@@ -179,11 +188,20 @@ static const wl_pointer_listener POINTER_LISTENER = {
 static void
 on_seat_capabilities(void *data, wl_seat *seat, uint32_t capabilities)
 {
-    if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
-        wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &KEYBOARD_LISTENER, data);
+    Seat *input = (Seat *)data;
+    if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && input->keyboard == nullptr) {
+        input->keyboard = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(input->keyboard, &KEYBOARD_LISTENER, input->window);
+    } else if (!(capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && input->keyboard != nullptr) {
+        wl_keyboard_destroy(input->keyboard);
+        input->keyboard = nullptr;
     }
-    if (capabilities & WL_SEAT_CAPABILITY_POINTER) {
-        wl_pointer_add_listener(wl_seat_get_pointer(seat), &POINTER_LISTENER, data);
+    if ((capabilities & WL_SEAT_CAPABILITY_POINTER) && input->pointer == nullptr) {
+        input->pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(input->pointer, &POINTER_LISTENER, input->window);
+    } else if (!(capabilities & WL_SEAT_CAPABILITY_POINTER) && input->pointer != nullptr) {
+        wl_pointer_destroy(input->pointer);
+        input->pointer = nullptr;
     }
 }
 
@@ -193,16 +211,23 @@ static void
 on_global(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t)
 {
     Window *window = (Window *)data;
-    if (std::strcmp(interface, "wl_compositor") == 0) {
+    if (std::strcmp(interface, "wl_compositor") == 0 && window->compositor == nullptr) {
         window->compositor = (wl_compositor *)wl_registry_bind(registry, name, &wl_compositor_interface, 1);
-    } else if (std::strcmp(interface, "wl_shm") == 0) {
+    } else if (std::strcmp(interface, "wl_shm") == 0 && window->shm == nullptr) {
         window->shm = (wl_shm *)wl_registry_bind(registry, name, &wl_shm_interface, 1);
-    } else if (std::strcmp(interface, "xdg_wm_base") == 0) {
+    } else if (std::strcmp(interface, "xdg_wm_base") == 0 && window->shell == nullptr) {
         window->shell = (xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(window->shell, &SHELL_LISTENER, window);
     } else if (std::strcmp(interface, "wl_seat") == 0) {
-        wl_seat *seat = (wl_seat *)wl_registry_bind(registry, name, &wl_seat_interface, 1);
-        wl_seat_add_listener(seat, &SEAT_LISTENER, window);
+        Seat *input = (Seat *)std::calloc(1, sizeof(Seat));
+        if (input == nullptr) {
+            return;
+        }
+        input->window = window;
+        input->seat = (wl_seat *)wl_registry_bind(registry, name, &wl_seat_interface, 1);
+        input->next = window->seats;
+        window->seats = input;
+        wl_seat_add_listener(input->seat, &SEAT_LISTENER, input);
     }
 }
 
@@ -217,15 +242,16 @@ void
 Window::init(u32 width, u32 height)
 {
     this->display = wl_display_connect(nullptr);
-    wl_registry_add_listener(wl_display_get_registry(this->display), &REGISTRY_LISTENER, this);
+    this->registry = wl_display_get_registry(this->display);
+    wl_registry_add_listener(this->registry, &REGISTRY_LISTENER, this);
     wl_display_roundtrip(this->display);
 
     this->surface = wl_compositor_create_surface(this->compositor);
-    xdg_surface *shell_surface = xdg_wm_base_get_xdg_surface(this->shell, this->surface);
-    xdg_surface_add_listener(shell_surface, &SURFACE_LISTENER, this);
-    xdg_toplevel *toplevel = xdg_surface_get_toplevel(shell_surface);
-    xdg_toplevel_add_listener(toplevel, &TOPLEVEL_LISTENER, this);
-    xdg_toplevel_set_title(toplevel, "Handmade Hero");
+    this->shell_surface = xdg_wm_base_get_xdg_surface(this->shell, this->surface);
+    xdg_surface_add_listener(this->shell_surface, &SURFACE_LISTENER, this);
+    this->toplevel = xdg_surface_get_toplevel(this->shell_surface);
+    xdg_toplevel_add_listener(this->toplevel, &TOPLEVEL_LISTENER, this);
+    xdg_toplevel_set_title(this->toplevel, "Handmade Hero");
     // The compositor configures the window in reply to the first commit; nothing can be drawn before that.
     wl_surface_commit(this->surface);
     while (!this->configured) {
@@ -234,15 +260,15 @@ Window::init(u32 width, u32 height)
 
     this->backbuffer.width  = width;
     this->backbuffer.height = height;
-    this->backbuffer.stride = 4;
-    this->backbuffer.pitch  = width * 4;
-    u32 size = this->backbuffer.pitch * height;
+    this->backbuffer.pixel_stride_bytes  = 4;
+    this->backbuffer.row_stride_bytes  = width * 4;
+    this->mapped_size = this->backbuffer.row_stride_bytes * height;
     // The compositor reads the pixels straight from this shared memory.
     int fd = memfd_create("handmade-hero-backbuffer", MFD_CLOEXEC);
-    ftruncate(fd, size);
-    this->backbuffer.pixels = (u32 *)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    wl_shm_pool *pool = wl_shm_create_pool(this->shm, fd, (i32)size);
-    this->buffer = wl_shm_pool_create_buffer(pool, 0, (i32)width, (i32)height, (i32)this->backbuffer.pitch,
+    ftruncate(fd, this->mapped_size);
+    this->backbuffer.pixels = (u32 *)mmap(nullptr, this->mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    wl_shm_pool *pool = wl_shm_create_pool(this->shm, fd, (i32)this->mapped_size);
+    this->buffer = wl_shm_pool_create_buffer(pool, 0, (i32)width, (i32)height, (i32)this->backbuffer.row_stride_bytes,
                                              WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
@@ -268,11 +294,47 @@ void
 Window::present()
 {
     // Sending frames faster than the compositor shows them only queues them up.
-    if (this->frame_pending) return;
-    this->frame_pending = true;
-    wl_callback_add_listener(wl_surface_frame(this->surface), &FRAME_LISTENER, this);
+    if (this->frame_callback != nullptr) {
+        return;
+    }
+    this->frame_callback = wl_surface_frame(this->surface);
+    wl_callback_add_listener(this->frame_callback, &FRAME_LISTENER, this);
     wl_surface_attach(this->surface, this->buffer, 0, 0);
     wl_surface_damage(this->surface, 0, 0, (i32)this->backbuffer.width, (i32)this->backbuffer.height);
     wl_surface_commit(this->surface);
     wl_display_flush(this->display);
+}
+
+void
+Window::shutdown()
+{
+    if (this->display == nullptr) {
+        return;
+    }
+    if (this->frame_callback != nullptr) {
+        wl_callback_destroy(this->frame_callback);
+    }
+    while (this->seats != nullptr) {
+        Seat *input = this->seats;
+        this->seats = input->next;
+        if (input->keyboard != nullptr) {
+            wl_keyboard_destroy(input->keyboard);
+        }
+        if (input->pointer != nullptr) {
+            wl_pointer_destroy(input->pointer);
+        }
+        wl_seat_destroy(input->seat);
+        std::free(input);
+    }
+    wl_buffer_destroy(this->buffer);
+    munmap(this->backbuffer.pixels, this->mapped_size);
+    xdg_toplevel_destroy(this->toplevel);
+    xdg_surface_destroy(this->shell_surface);
+    wl_surface_destroy(this->surface);
+    xdg_wm_base_destroy(this->shell);
+    wl_shm_destroy(this->shm);
+    wl_compositor_destroy(this->compositor);
+    wl_registry_destroy(this->registry);
+    wl_display_disconnect(this->display);
+    *this = {};
 }

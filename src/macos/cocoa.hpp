@@ -10,6 +10,8 @@
 
 struct Window {
     NSWindow *window;
+    id close_observer;
+    id resign_key_observer;
     CALayer *layer;
     CGContextRef context;
     Backbuffer backbuffer;
@@ -18,4 +20,5 @@ struct Window {
     void init(u32 width, u32 height);
     void process_events(Input *out);
     void present();
+    void shutdown();
 };

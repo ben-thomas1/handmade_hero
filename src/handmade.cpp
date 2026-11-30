@@ -32,24 +32,25 @@ update(State *state, Actions *actions)
     if (actions->toggle_green_render) state->hide_green = !state->hide_green;
     if (actions->toggle_blue_render)  state->hide_blue  = !state->hide_blue;
 
-    state->x_offset += 4 * dx;
-    state->y_offset += 4 * dy;
+    state->x_offset += (u32)(4 * dx);
+    state->y_offset += (u32)(4 * dy);
     state->tone_hz = 256.0f + 128.0f * (f32)dy;
 }
 
 void
 render(Backbuffer *buf, State *state)
 {
-    u8 *row = (u8 *)buf->pixels;
-    for (i32 y = 0; y < (i32)buf->height; y++) {
-        u32 *pixel = (u32 *)(void *)row;
-        for (i32 x = 0; x < (i32)buf->width; x++) {
-            u8 red   = !state->hide_red   ? 127 : 0;
+    u32 *row = buf->pixels;
+    for (u32 y = 0; y < buf->height; y++) {
+        u32 *pixel = row;
+        for (u32 x = 0; x < buf->width; x++) {
+            u8 red   = !state->hide_red   ? (u8)(x + y + state->x_offset + state->y_offset) : 0;
             u8 green = !state->hide_green ? (u8)(y + state->y_offset) : 0;
             u8 blue  = !state->hide_blue  ? (u8)(x + state->x_offset) : 0;
-            *pixel++ = ((u32)red << 16) | ((u32)green << 8) | blue;
+            u8 alpha = 0;
+            *pixel++ = ((u32)alpha << 24) | ((u32)red << 16) | ((u32)green << 8) | blue;
         }
-        row += buf->pitch;
+        row += buf->row_stride_bytes / buf->pixel_stride_bytes;
     }
 }
 
