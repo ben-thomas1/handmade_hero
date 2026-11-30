@@ -10,13 +10,12 @@ constexpr u32 AUDIO_RATE = 48'000;
 constexpr u32 AUDIO_TONE_HZ = 440;
 
 
-// Global so mem leak detector doesn't trigger on exit
-
 i32
 main()
 {
     Window window = {};
     window.init(WINDOW_WIDTH, WINDOW_HEIGHT);
+    Backbuffer *buffer;
 
     Audio audio = {};
     audio.init(AUDIO_RATE);
@@ -33,11 +32,14 @@ main()
     Actions actions = {};
 
     while (!state.quit) {
-        window.process_events(&input);
+        buffer = window.get_draw_buffer(&input);
         parse_actions(&actions, &input);
-        update(&state, &actions);
-        render(&window.backbuffer, &state);
-        window.present();
+        if (actions.quit) break;
+        if (buffer != nullptr) {
+            update(&state, &actions);
+            render(buffer, &state);
+            window.present();
+        }
 
         sound.frame_count = audio.frames_to_write();
         output_sound(&sound, &state);

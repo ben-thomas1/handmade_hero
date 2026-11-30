@@ -16,6 +16,7 @@ struct Seat;
 
 
 struct Window {
+    static constexpr u32 BUFFER_COUNT = 2;
     wl_display *display;
     wl_registry *registry;
     wl_compositor *compositor;
@@ -25,18 +26,22 @@ struct Window {
     xdg_surface *shell_surface;
     xdg_toplevel *toplevel;
     Seat *seats;
-    wl_buffer *buffer;
-    u32 mapped_size;
+    wl_buffer *buffers[BUFFER_COUNT];
+    bool buffer_busy[BUFFER_COUNT];
+    u32 draw_index;
+    Backbuffer backbuffer;
+    u32 *mapped_pixels;
+    u32 buffer_bytes;
     bool configured;
     wl_callback *frame_callback;
-    Backbuffer backbuffer;
     Input input;
     // Surface coordinates of the pointer, as of its last motion over the window.
     f64 pointer_x;
     f64 pointer_y;
 
     void init(u32 width, u32 height);
-    void process_events(Input *out);
+    // Draw into the returned buffer and call present() before requesting the next frame.
+    Backbuffer *get_draw_buffer(Input *out);
     void present();
     void shutdown();
 };

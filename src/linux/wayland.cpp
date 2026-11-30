@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -76,6 +77,14 @@ on_frame_done(void *data, wl_callback *callback, uint32_t)
 }
 
 static const wl_callback_listener FRAME_LISTENER = { .done = on_frame_done };
+
+static void
+on_buffer_release(void *data, wl_buffer *)
+{
+    *(bool *)data = false;
+}
+
+static const wl_buffer_listener BUFFER_LISTENER = { .release = on_buffer_release };
 
 static void
 on_keymap(void *, wl_keyboard *, uint32_t, int32_t fd, uint32_t)
@@ -258,49 +267,76 @@ Window::init(u32 width, u32 height)
         wl_display_dispatch(this->display);
     }
 
-    this->backbuffer.width  = width;
-    this->backbuffer.height = height;
-    this->backbuffer.pixel_stride_bytes  = 4;
-    this->backbuffer.row_stride_bytes  = width * 4;
-    this->mapped_size = this->backbuffer.row_stride_bytes * height;
-    // The compositor reads the pixels straight from this shared memory.
+    this->backbuffer.width              = width;
+    this->backbuffer.height             = height;
+    this->backbuffer.pixel_stride_bytes = sizeof(u32);
+    this->backbuffer.row_stride_bytes   = width * sizeof(u32);
+    this->buffer_bytes = this->backbuffer.row_stride_bytes * height;
+    u32 mapped_size = this->buffer_bytes * BUFFER_COUNT;
+    // Each buffer occupies a separate region of the same SHM pool.
     int fd = memfd_create("handmade-hero-backbuffer", MFD_CLOEXEC);
-    ftruncate(fd, this->mapped_size);
-    this->backbuffer.pixels = (u32 *)mmap(nullptr, this->mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    wl_shm_pool *pool = wl_shm_create_pool(this->shm, fd, (i32)this->mapped_size);
-    this->buffer = wl_shm_pool_create_buffer(pool, 0, (i32)width, (i32)height, (i32)this->backbuffer.row_stride_bytes,
-                                             WL_SHM_FORMAT_XRGB8888);
+    ftruncate(fd, mapped_size);
+    this->mapped_pixels = (u32 *)mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    wl_shm_pool *pool = wl_shm_create_pool(this->shm, fd, (i32)mapped_size);
+    for (u32 i = 0; i < BUFFER_COUNT; i++) {
+        u32 offset = i * this->buffer_bytes;
+        this->buffers[i] = wl_shm_pool_create_buffer(pool, (i32)offset, (i32)width, (i32)height,
+                                                     (i32)this->backbuffer.row_stride_bytes, WL_SHM_FORMAT_XRGB8888);
+        wl_buffer_add_listener(this->buffers[i], &BUFFER_LISTENER, &this->buffer_busy[i]);
+    }
     wl_shm_pool_destroy(pool);
     close(fd);
 }
 
-void
-Window::process_events(Input *out)
+static u32
+drawable_index(const Window *window)
 {
+    if (window->frame_callback != nullptr) {
+        return Window::BUFFER_COUNT;
+    }
+    for (u32 i = 0; i < Window::BUFFER_COUNT; i++) {
+        if (!window->buffer_busy[i]) {
+            return i;
+        }
+    }
+    return Window::BUFFER_COUNT;
+}
+
+Backbuffer *
+Window::get_draw_buffer(Input *out)
+{
+    timespec timeout = {};
+    if (drawable_index(this) == BUFFER_COUNT) {
+        // A hidden window may get no frame callbacks. Wake to refill the audio ring.
+        timeout.tv_nsec = 32'000'000;
+    }
+    if (wl_display_dispatch_timeout(this->display, &timeout) < 0) {
+        this->input.quit = true;
+    }
+
+    this->input.mouse_x = (i32)std::clamp(this->pointer_x, 0.0, (f64)(this->backbuffer.width - 1));
+    this->input.mouse_y = (i32)std::clamp(this->pointer_y, 0.0, (f64)(this->backbuffer.height - 1));
+    *out = this->input;
+    this->draw_index = drawable_index(this);
+    if (this->draw_index == BUFFER_COUNT) {
+        return nullptr;
+    }
     for (u32 i = 0; i < HH_KEY_COUNT; i++) {
         this->input.keys[i].pressed = false;
         this->input.keys[i].released = false;
     }
-
-    wl_display_roundtrip(this->display);
-
-    // The surface is the backbuffer's size at scale 1, so surface coordinates are backbuffer pixels.
-    this->input.mouse_x = (i32)std::clamp(this->pointer_x, 0.0, (f64)(this->backbuffer.width - 1));
-    this->input.mouse_y = (i32)std::clamp(this->pointer_y, 0.0, (f64)(this->backbuffer.height - 1));
-    *out = this->input;
+    this->backbuffer.pixels = this->mapped_pixels + this->draw_index * this->buffer_bytes / sizeof(u32);
+    return &this->backbuffer;
 }
 
 void
 Window::present()
 {
-    // Sending frames faster than the compositor shows them only queues them up.
-    if (this->frame_callback != nullptr) {
-        return;
-    }
     this->frame_callback = wl_surface_frame(this->surface);
     wl_callback_add_listener(this->frame_callback, &FRAME_LISTENER, this);
-    wl_surface_attach(this->surface, this->buffer, 0, 0);
+    wl_surface_attach(this->surface, this->buffers[this->draw_index], 0, 0);
     wl_surface_damage(this->surface, 0, 0, (i32)this->backbuffer.width, (i32)this->backbuffer.height);
+    this->buffer_busy[this->draw_index] = true;
     wl_surface_commit(this->surface);
     wl_display_flush(this->display);
 }
@@ -326,8 +362,10 @@ Window::shutdown()
         wl_seat_destroy(input->seat);
         std::free(input);
     }
-    wl_buffer_destroy(this->buffer);
-    munmap(this->backbuffer.pixels, this->mapped_size);
+    for (u32 i = 0; i < BUFFER_COUNT; i++) {
+        wl_buffer_destroy(this->buffers[i]);
+    }
+    munmap(this->mapped_pixels, this->buffer_bytes * BUFFER_COUNT);
     xdg_toplevel_destroy(this->toplevel);
     xdg_surface_destroy(this->shell_surface);
     wl_surface_destroy(this->surface);

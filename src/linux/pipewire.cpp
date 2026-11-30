@@ -12,7 +12,14 @@ on_process(void *data)
 {
     Audio *audio = (Audio *)data;
     pw_buffer *buffer = pw_stream_dequeue_buffer(audio->stream);
+    if (buffer == nullptr) {
+        return;
+    }
     spa_data *out_data = &buffer->buffer->datas[0];
+    if (out_data->data == nullptr || !(out_data->flags & SPA_DATA_FLAG_WRITABLE)) {
+        pw_stream_return_buffer(audio->stream, buffer);
+        return;
+    }
     i16 *out = (i16 *)out_data->data;
 
     u32 stride = 2 * sizeof(i16);
