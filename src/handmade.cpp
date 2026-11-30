@@ -4,6 +4,11 @@
 #include <numbers>
 #include <cstring>
 
+State *game_init(GameMemory mem) {
+    State *state = (State *)mem.persistent;
+    state->tone_hz = AUDIO_TONE_HZ;
+    return state;
+}
 
 void
 parse_actions(Actions *actions, Input *input)

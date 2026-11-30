@@ -2,6 +2,18 @@
 
 #include "types.h"
 
+#include <stdlib.h>
+
+
+constexpr u32 AUDIO_TONE_HZ = 440;
+
+
+struct GameMemory {
+    void *persistent;
+    void *transient;
+    size_t pbytes;
+    size_t tbytes;
+};
 
 // 0x00RRGGBB pixels; pitch is the number of bytes from one row to the next.
 struct Backbuffer {
@@ -72,6 +84,7 @@ struct State {
     f32 sine_phase;
 };
 
+State *game_init(GameMemory mem);
 void parse_actions(Actions *actions, Input *input);
 void update(State *state, Actions *actions);
 void render(Backbuffer *buf, State *state);
