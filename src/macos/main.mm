@@ -52,6 +52,7 @@ main()
         Input input = {};
         Actions actions = {};
 
+        FrameTime previous = frame_time();
         while (!state->quit) {
             window.process_events(&input);
             parse_actions(&actions, &input);
@@ -59,6 +60,7 @@ main()
             update(state, &actions);
             render(&window.backbuffer, state);
             window.present();
+            print_frame_time(&previous);
 
             sound.frame_count = audio.frames_to_write();
             output_sound(&sound, state);

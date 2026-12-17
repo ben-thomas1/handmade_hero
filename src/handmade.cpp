@@ -3,6 +3,28 @@
 #include <cmath>
 #include <numbers>
 #include <cstring>
+#include <cinttypes>
+#include <cstdio>
+#include <ctime>
+
+
+FrameTime frame_time() {
+    timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    u64 ns = (u64)now.tv_sec * 1'000'000'000 + (u64)now.tv_nsec;
+    // RDTSC on x86 and CNTVCT_EL0 on ARM64. Both count through waits.
+    return {ns, __builtin_readcyclecounter()};
+}
+
+void print_frame_time(FrameTime *previous) {
+    FrameTime now = frame_time();
+    f64 ms        = (f64)(now.ns - previous->ns) / 1'000'000.0;
+    u64 ticks     = now.ticks - previous->ticks;
+    *previous     = now;
+
+    std::printf("%.3f ms/frame | %.1f FPS | %" PRIu64 " ticks/frame\n", ms, 1000.0 / ms, ticks);
+}
+
 
 State *game_init(GameMemory mem) {
     State *state = (State *)mem.persistent;

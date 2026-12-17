@@ -8,6 +8,11 @@
 constexpr u32 AUDIO_TONE_HZ = 440;
 
 
+struct FrameTime {
+    u64 ns;
+    u64 ticks;
+};
+
 struct GameMemory {
     void *persistent;
     void *transient;
@@ -89,3 +94,6 @@ void parse_actions(Actions *actions, Input *input);
 void update(State *state, Actions *actions);
 void render(Backbuffer *buf, State *state);
 void output_sound(SoundBuffer *sound, State *state);
+
+FrameTime frame_time();
+void print_frame_time(FrameTime *previous);
