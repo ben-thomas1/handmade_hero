@@ -15,10 +15,22 @@ map_file(const char *path)
     if (fd == -1) exit(EXIT_FAILURE);
     struct stat st;
     fstat(fd, &st);
-    if (st.st_size == 0) exit(EXIT_FAILURE);
-    void *data = mmap(nullptr, (u64)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    u64 size = (u64)st.st_size;
+    if (size == 0) exit(EXIT_FAILURE);
+    void *data = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    return (FileContent){data, (u64)st.st_size};
+    return (FileContent){data, size};
+}
+
+FileContent
+read_file(const char *path)
+{
+    FileContent fc = map_file(path);
+    void *data = malloc(fc.size);
+    memcpy(data, fc.data, fc.size);
+    munmap(fc.data, fc.size);
+    fc.data = data;
+    return fc;
 }
 
 void
